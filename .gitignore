@@ -1,0 +1,5 @@
+bkk-watcher
+.idea/
+.claude/
+*.iml
+.env

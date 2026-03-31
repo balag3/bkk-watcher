@@ -1,0 +1,297 @@
+{{define "index.html"}}<!DOCTYPE html>
+<html lang="hu">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BKK Watcher</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .scrollbar-thin::-webkit-scrollbar { height: 6px; }
+        .scrollbar-thin::-webkit-scrollbar-track { background: transparent; }
+        .scrollbar-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+
+    <!-- Header: collapsed view -->
+    <header id="header-collapsed" class="sticky top-0 z-50 bg-slate-800/95 backdrop-blur border-b border-slate-700 px-4 py-2 hidden">
+        <div class="max-w-screen-2xl mx-auto flex items-center">
+            <div class="flex-1 text-center">
+                <span class="text-sm text-slate-300">{{if .Query}}{{.Query}}{{else}}Budapest{{end}}</span>
+                <span class="text-xs text-slate-500 ml-2">Updated: <span id="last-updated-mini">{{.LastUpdated.Format "15:04:05"}}</span></span>
+            </div>
+            <button id="menu-open" class="shrink-0 text-slate-400 hover:text-amber-400 transition-colors p-1" title="Expand menu">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- Header: expanded view -->
+    <header id="header-expanded" class="sticky top-0 z-50 bg-slate-800/95 backdrop-blur border-b border-slate-700 px-4 py-3">
+        <div class="max-w-screen-2xl mx-auto flex flex-col sm:flex-row items-start sm:items-center gap-3">
+            <h1 class="text-lg font-bold text-amber-400 tracking-tight shrink-0">BKK Watcher</h1>
+            <form id="search-form" method="GET" action="/" class="flex flex-1 items-center gap-2 flex-wrap w-full sm:w-auto">
+                <div class="relative flex-1 min-w-[200px]">
+                    <input type="text" name="q" id="address-input"
+                           value="{{.Query}}"
+                           placeholder="Search address in Budapest..."
+                           autocomplete="off"
+                           class="w-full bg-slate-700 text-slate-100 placeholder-slate-400 border border-slate-600 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400/50 focus:border-amber-400">
+                    <div id="suggestions" class="hidden absolute top-full left-0 right-0 mt-1 bg-slate-700 border border-slate-600 rounded-lg shadow-xl overflow-hidden z-50"></div>
+                </div>
+                <select name="radius" class="bg-slate-700 border border-slate-600 rounded-lg px-2 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400/50">
+                    <option value="200" {{if eq .Radius 200}}selected{{end}}>200m</option>
+                    <option value="500" {{if eq .Radius 500}}selected{{end}}>500m</option>
+                    <option value="1000" {{if eq .Radius 1000}}selected{{end}}>1km</option>
+                    <option value="1500" {{if eq .Radius 1500}}selected{{end}}>1.5km</option>
+                </select>
+                <input type="hidden" name="lat" id="lat" value="{{printf "%.6f" .Lat}}">
+                <input type="hidden" name="lon" id="lon" value="{{printf "%.6f" .Lon}}">
+                <button type="submit" class="bg-amber-500 hover:bg-amber-400 text-slate-900 font-semibold rounded-lg px-4 py-2 text-sm transition-colors">Search</button>
+            </form>
+            <span class="text-xs text-slate-500 shrink-0">
+                Updated: <span id="last-updated">{{.LastUpdated.Format "15:04:05"}}</span>
+                &middot; Refresh: {{.RefreshSeconds}}s
+            </span>
+            <button id="menu-collapse" class="shrink-0 text-slate-400 hover:text-amber-400 transition-colors p-1" title="Collapse menu">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7"/></svg>
+            </button>
+        </div>
+    </header>
+
+    <!-- Alerts -->
+    <div id="alerts" class="max-w-screen-2xl mx-auto px-4 pt-3">
+        {{if .Error}}
+            <div class="bg-red-500/20 text-red-300 border border-red-500/30 rounded-lg px-4 py-2 text-sm mb-3">{{.Error}}</div>
+        {{end}}
+    </div>
+
+    <!-- Departures -->
+    <main class="px-4 pb-6">
+        <div id="departures">
+            {{template "departures" .}}
+        </div>
+    </main>
+
+    <script>
+    (function() {
+        var input = document.getElementById('address-input');
+        var sugBox = document.getElementById('suggestions');
+        var latField = document.getElementById('lat');
+        var lonField = document.getElementById('lon');
+        var debounceTimer;
+
+        // Saved addresses (localStorage)
+        var STORAGE_KEY = 'bkk-saved-addresses';
+        function getSaved() {
+            try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }
+            catch(e) { return []; }
+        }
+        function saveSaved(list) { localStorage.setItem(STORAGE_KEY, JSON.stringify(list)); }
+
+        function makeSuggestionItem(text, onClick) {
+            var div = document.createElement('div');
+            div.textContent = text;
+            div.className = 'px-3 py-2 text-sm cursor-pointer hover:bg-slate-600 text-slate-200';
+            div.addEventListener('click', onClick);
+            return div;
+        }
+
+        function renderHistorySection(filter) {
+            var saved = getSaved();
+            if (filter) {
+                var f = filter.toLowerCase();
+                saved = saved.filter(function(s) { return s.name.toLowerCase().indexOf(f) !== -1 || s.short.toLowerCase().indexOf(f) !== -1; });
+            }
+            if (saved.length === 0) return null;
+            var section = document.createElement('div');
+            var header = document.createElement('div');
+            header.textContent = 'Recent searches';
+            header.className = 'px-3 py-1.5 text-xs font-semibold text-slate-500 uppercase tracking-wide bg-slate-800/50';
+            section.appendChild(header);
+            saved.forEach(function(s, idx) {
+                var row = document.createElement('div');
+                row.className = 'flex items-center px-3 py-2 text-sm cursor-pointer hover:bg-slate-600 text-slate-300 group';
+                var label = document.createElement('span');
+                label.className = 'flex-1 truncate';
+                label.textContent = s.name;
+                row.appendChild(label);
+                var rm = document.createElement('span');
+                rm.innerHTML = '&times;';
+                rm.className = 'text-slate-600 hover:text-red-400 ml-2 text-base leading-none opacity-0 group-hover:opacity-100 transition-opacity';
+                rm.addEventListener('click', function(e) {
+                    e.stopPropagation();
+                    var list = getSaved();
+                    var i = list.findIndex(function(x) { return x.lat === s.lat && x.lon === s.lon; });
+                    if (i !== -1) list.splice(i, 1);
+                    saveSaved(list);
+                    showDropdown();
+                });
+                row.appendChild(rm);
+                row.addEventListener('click', function() {
+                    window.location.href = '/?lat=' + s.lat + '&lon=' + s.lon + '&radius=' + s.radius + '&q=' + encodeURIComponent(s.name);
+                });
+                section.appendChild(row);
+            });
+            return section;
+        }
+
+        function showDropdown(filtering) {
+            var q = filtering ? input.value.trim() : '';
+            sugBox.innerHTML = '';
+            if (!filtering || q.length < 3) {
+                // Show full unfiltered history
+                var history = renderHistorySection(null);
+                if (history) { sugBox.appendChild(history); sugBox.classList.remove('hidden'); }
+                else { sugBox.classList.add('hidden'); }
+                return;
+            }
+            // Fetch geocode results, then append full history below
+            fetch('/api/geocode?q=' + encodeURIComponent(q))
+                .then(function(r) { return r.json(); })
+                .then(function(results) {
+                    sugBox.innerHTML = '';
+                    if (results && results.length > 0) {
+                        results.forEach(function(r) {
+                            sugBox.appendChild(makeSuggestionItem(r.display_name, function() {
+                                input.value = r.display_name;
+                                latField.value = r.lat;
+                                lonField.value = r.lon;
+                                sugBox.classList.add('hidden');
+                                document.getElementById('search-form').submit();
+                            }));
+                        });
+                    }
+                    var hist = renderHistorySection(null);
+                    if (hist) {
+                        if (sugBox.children.length > 0) {
+                            var sep = document.createElement('div');
+                            sep.className = 'border-t border-slate-600';
+                            sugBox.appendChild(sep);
+                        }
+                        sugBox.appendChild(hist);
+                    }
+                    if (sugBox.children.length > 0) sugBox.classList.remove('hidden');
+                    else sugBox.classList.add('hidden');
+                })
+                .catch(function() {});
+        }
+
+        input.addEventListener('input', function() {
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(function() { showDropdown(true); }, 400);
+        });
+
+        input.addEventListener('focus', function() {
+            showDropdown(false);
+        });
+
+        document.addEventListener('click', function(e) {
+            if (!sugBox.contains(e.target) && e.target !== input) sugBox.classList.add('hidden');
+        });
+
+        var refreshSec = {{.RefreshSeconds}};
+        var lat = '{{printf "%.6f" .Lat}}';
+        var lon = '{{printf "%.6f" .Lon}}';
+        var radius = '{{.Radius}}';
+
+        if (lat !== '0.000000' && lon !== '0.000000' && refreshSec > 0) {
+            setInterval(function() {
+                fetch('/api/departures?lat=' + lat + '&lon=' + lon + '&radius=' + radius)
+                    .then(function(r) { if (r.ok) return r.text(); throw new Error(); })
+                    .then(function(html) {
+                        document.getElementById('departures').innerHTML = html;
+                        var ts = new Date().toLocaleTimeString('hu-HU', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+                        document.getElementById('last-updated').textContent = ts;
+                        var mini = document.getElementById('last-updated-mini');
+                        if (mini) mini.textContent = ts;
+                    })
+                    .catch(function() {});
+            }, refreshSec * 1000);
+        }
+        // Save current search on page load if we have a query
+        var currentQuery = '{{.Query}}';
+        var currentLat = '{{printf "%.6f" .Lat}}';
+        var currentLon = '{{printf "%.6f" .Lon}}';
+        if (currentQuery && currentLat !== '0.000000') {
+            var short = currentQuery.split(',')[0].trim();
+            var saved = getSaved();
+            var exists = saved.some(function(s) { return s.lat === currentLat && s.lon === currentLon; });
+            if (!exists) {
+                saved.unshift({ name: currentQuery, short: short, lat: currentLat, lon: currentLon, radius: '{{.Radius}}' });
+                if (saved.length > 10) saved.pop();
+                saveSaved(saved);
+            }
+        }
+        window.toggleCard = function(btn) {
+            var card = btn.closest('.stop-card');
+            var rows = card.querySelectorAll('.overflow-row');
+            var chevron = btn.querySelector('.chevron');
+            var label = btn.querySelector('.expand-label');
+            var expanded = !rows[0].classList.contains('hidden');
+            rows.forEach(function(r) { r.classList.toggle('hidden', expanded); });
+            chevron.style.transform = expanded ? '' : 'rotate(180deg)';
+            if (label) label.textContent = expanded ? '+' + rows.length + ' more' : 'Show less';
+        };
+
+        // Header collapse/expand
+        var collapsedHeader = document.getElementById('header-collapsed');
+        var expandedHeader = document.getElementById('header-expanded');
+        var alertsBox = document.getElementById('alerts');
+        function setMenuCollapsed(isCollapsed) {
+            expandedHeader.classList.toggle('hidden', isCollapsed);
+            collapsedHeader.classList.toggle('hidden', !isCollapsed);
+            if (alertsBox) alertsBox.classList.toggle('hidden', isCollapsed);
+            localStorage.setItem('bkk-menu-collapsed', isCollapsed ? '1' : '0');
+        }
+        if (localStorage.getItem('bkk-menu-collapsed') === '1') setMenuCollapsed(true);
+        document.getElementById('menu-collapse').addEventListener('click', function() { setMenuCollapsed(true); });
+        document.getElementById('menu-open').addEventListener('click', function() { setMenuCollapsed(false); });
+    })();
+    </script>
+</body>
+</html>{{end}}
+
+{{define "departures"}}
+<div class="max-w-screen-2xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4 pb-2 pt-2">
+{{range .StopGroups}}
+    <div class="stop-card bg-slate-800 rounded-xl border border-slate-700 overflow-hidden shadow-lg">
+        <!-- Stop header -->
+        <div class="bg-slate-700/60 px-4 py-3 border-b border-slate-600 flex items-center justify-between">
+            <h2 class="text-sm font-bold text-amber-400 uppercase tracking-wide">{{.StopName}}</h2>
+            {{if gt (len .Departures) 5}}
+            <button onclick="toggleCard(this)" class="expand-btn flex items-center gap-1 text-xs text-slate-400 hover:text-amber-400 transition-colors cursor-pointer bg-slate-600/50 hover:bg-slate-600 rounded-full px-2.5 py-1" title="Show all departures">
+                <span class="expand-label">+{{len .Departures | minus5}} more</span>
+                <span class="chevron inline-block transition-transform duration-200">&#9660;</span>
+            </button>
+            {{end}}
+        </div>
+        <!-- Departure rows -->
+        <div class="divide-y divide-slate-700/50">
+        {{range $i, $d := .Departures}}
+            <div class="dep-row flex items-center gap-3 px-4 py-2.5 hover:bg-slate-700/30 transition-colors{{if $d.Canceled}} opacity-40 line-through{{end}}{{if ge $i 5}} hidden overflow-row{{end}}">
+                <span class="inline-flex items-center justify-center min-w-[2.5rem] px-1.5 py-0.5 rounded text-xs font-bold"
+                      style="background:#{{$d.RouteColor}};color:#{{$d.TextColor}}">{{$d.RouteName}}</span>
+                <span class="flex-1 text-sm text-slate-300 truncate" title="{{$d.Headsign}}">{{$d.Headsign}}</span>
+                <span class="flex items-center gap-1.5 shrink-0">
+                    {{if $d.IsRealtime}}<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" title="Real-time"></span>{{end}}
+                    {{if le $d.MinutesAway 0}}
+                        <span class="text-sm font-bold text-emerald-400">now</span>
+                    {{else if le $d.MinutesAway 5}}
+                        <span class="text-sm font-bold text-amber-400">{{$d.MinutesAway}}'</span>
+                    {{else}}
+                        <span class="text-sm font-medium text-slate-300">{{$d.MinutesAway}}'</span>
+                    {{end}}
+                    <span class="text-xs text-slate-500 w-10 text-right">{{$d.DepartureTime.Format "15:04"}}</span>
+                </span>
+            </div>
+        {{end}}
+        </div>
+    </div>
+{{else}}
+    <div class="flex-1 flex items-center justify-center py-20">
+        <p class="text-slate-500 text-lg">No departures found nearby. Try a different location or larger radius.</p>
+    </div>
+{{end}}
+</div>
+{{end}}

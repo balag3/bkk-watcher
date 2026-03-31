@@ -1,0 +1,7 @@
+bkk-watcher
+.idea/
+.claude/
+.git/
+*.iml
+.env
+README.md
